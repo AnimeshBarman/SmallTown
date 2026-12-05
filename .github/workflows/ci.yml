@@ -62,6 +62,8 @@ jobs:
   frontend:
     name: Frontend lint and build
     runs-on: ubuntu-latest
+    env:
+      SITE_URL: https://smalltown.example
     defaults:
       run:
         working-directory: client

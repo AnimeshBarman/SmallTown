@@ -97,6 +97,8 @@ frontend origin before a production build, for example `https://your-domain.com`
 (no path). Development defaults to `http://localhost:3000`. Production builds
 fail clearly if `SITE_URL` is missing or invalid so the sitemap cannot silently
 point to localhost. For a local production build, set `SITE_URL=http://localhost:3000`.
+CI uses the reserved `https://smalltown.example` origin only to validate the
+build; replace it with the real frontend origin in the production host settings.
 
 After deploying the public site, add it to Google Search Console and submit
 `https://your-domain.com/sitemap.xml`. If you verify ownership using the HTML
