@@ -4,12 +4,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from database import get_db
 from dependencies import get_current_user
 from models.db_models import (
+    BookedListingHistory,
+    City,
     ListingDeletionNotice,
     ListingModerationAction,
     ListingReport,
@@ -19,9 +21,12 @@ from models.db_models import (
 from rate_limiter import rate_limit_listing_report
 from services.storage_service import delete_images_from_storage
 from schemas.moderation_schema import (
+    AdminCityCreate,
+    AdminCityResponse,
     AdminPropertyDeletion,
     AdminPropertyResponse,
     AdminPropertyPageResponse,
+    BookedListingHistoryResponse,
     ListingDeletionNoticeResponse,
     ListingModerationUpdate,
     ListingModerationActionResponse,
@@ -127,7 +132,7 @@ async def create_listing_report(
 def get_admin_properties(
     city: str | None = Query(None, min_length=2, max_length=100),
     property_type: Literal["room", "pg", "flat"] | None = Query(None, alias="type"),
-    listing_status: Literal["active", "removed", "all"] = Query("all", alias="status"),
+    listing_status: Literal["active", "booked", "removed", "all"] = Query("all", alias="status"),
     search: str | None = Query(None, min_length=1, max_length=100),
     limit: int = Query(24, ge=1, le=50),
     offset: int = Query(0, ge=0),
@@ -187,6 +192,55 @@ def get_admin_listing_cities(
     ]
 
 
+@router.post(
+    "/moderation/cities",
+    response_model=AdminCityResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_admin_city(
+    city_data: AdminCityCreate,
+    db: Session = Depends(get_db),
+    current_user: Profile = Depends(get_current_user),
+):
+    _require_admin(current_user)
+
+    normalized_name = city_data.name.lower()
+    db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+        {"lock_key": f"smalltown:city:{normalized_name}"},
+    )
+    existing_city = db.query(City.id).filter(
+        func.lower(City.name) == normalized_name,
+    ).first()
+    if existing_city is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A city with this name already exists.",
+        )
+
+    city = City(
+        name=city_data.name,
+        state=city_data.state,
+        is_active=True,
+        center_latitude=city_data.center_latitude,
+        center_longitude=city_data.center_longitude,
+    )
+    db.add(city)
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        constraint_name = getattr(getattr(error.orig, "diag", None), "constraint_name", None)
+        if constraint_name == "cities_name_key":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A city with this name already exists.",
+            ) from error
+        raise
+    db.refresh(city)
+    return city
+
+
 @router.patch(
     "/moderation/properties/{property_id}",
     response_model=AdminPropertyResponse,
@@ -206,6 +260,10 @@ def update_admin_property_status(
     property_record.moderation_reason = moderation_data.reason if moderation_data.status == "removed" else None
     property_record.moderated_at = datetime.now(timezone.utc) if moderation_data.status == "removed" else None
     property_record.moderated_by_id = current_user.id if moderation_data.status == "removed" else None
+    if moderation_data.status == "active":
+        property_record.booked_owner_name = None
+        property_record.booked_at = None
+        property_record.booked_cleanup_at = None
     db.add(ListingModerationAction(
         property_id=property_record.id,
         admin_id=current_user.id,
@@ -239,6 +297,11 @@ async def permanently_delete_admin_property(
     )
     if property_record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Listing not found.")
+    if property_record.status == "booked" and property_record.booked_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This booked listing is missing its booking timestamp.",
+        )
 
     owner = db.query(Profile).filter(Profile.id == property_record.owner_id).first()
 
@@ -271,6 +334,15 @@ async def permanently_delete_admin_property(
 
     await delete_images_from_storage(property_record.image_urls or [])
     db.add(notice)
+    if property_record.booked_at is not None:
+        db.add(BookedListingHistory(
+            owner_id=property_record.owner_id,
+            owner_name=property_record.booked_owner_name or "Name unavailable",
+            status="booked",
+            listed_at=property_record.created_at,
+            booked_at=property_record.booked_at,
+            removed_at=datetime.now(timezone.utc),
+        ))
     db.delete(property_record)
     db.commit()
     db.refresh(notice)
@@ -290,6 +362,24 @@ def get_admin_listing_deletions(
     return (
         db.query(ListingDeletionNotice)
         .order_by(ListingDeletionNotice.deleted_at.desc())
+        .limit(limit)
+        .all()
+    )
+
+
+@router.get(
+    "/moderation/booked-history",
+    response_model=list[BookedListingHistoryResponse],
+)
+def get_admin_booked_listing_history(
+    limit: int = Query(100, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current_user: Profile = Depends(get_current_user),
+):
+    _require_admin(current_user)
+    return (
+        db.query(BookedListingHistory)
+        .order_by(BookedListingHistory.removed_at.desc())
         .limit(limit)
         .all()
     )

@@ -130,6 +130,11 @@ class Property(Base):
     __tablename__ = "properties"
     __table_args__ = (
         Index("ix_properties_status_city_created_at", "status", "city", "created_at"),
+        Index(
+            "ix_properties_booked_cleanup_at",
+            "booked_cleanup_at",
+            postgresql_where=text("booked_cleanup_at IS NOT NULL"),
+        ),
     )
     
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -157,6 +162,27 @@ class Property(Base):
         UUID(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    booked_owner_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    booked_cleanup_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BookedListingHistory(Base):
+    __tablename__ = "booked_listing_history"
+    __table_args__ = (
+        Index("ix_booked_listing_history_owner_removed", "owner_id", "removed_at"),
+        Index("ix_booked_listing_history_removed_at", "removed_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("profiles.id", ondelete="SET NULL"), nullable=True
+    )
+    owner_name: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="booked")
+    listed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    booked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class SavedProperty(Base):

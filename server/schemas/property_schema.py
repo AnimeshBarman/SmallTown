@@ -108,6 +108,16 @@ class OwnerPropertyResponse(PropertyResponse):
     moderation_reason: str | None = None
     moderated_at: datetime | None = None
     contact_sharing_consent: bool = False
+    booked_at: datetime | None = None
+    booked_cleanup_at: datetime | None = None
+
+
+class BookingStatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    status: Literal["active", "booked"]
+    booked_at: datetime | None
+    booked_cleanup_at: datetime | None
 
 
 class OwnerPropertyDetailResponse(OwnerPropertyResponse):

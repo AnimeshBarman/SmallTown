@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
-from fastapi import APIRouter, Depends, HTTPException, File, UploadFile, status, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, File, Header, UploadFile, status, Query, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, cast, func, or_, text
 from sqlalchemy.dialects.postgresql import insert
@@ -14,8 +14,18 @@ import os
 from uuid import UUID
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from database import get_db
-from models.db_models import City, ListingDeletionNotice, Property, PropertyView, Profile, SavedProperty
+from config import settings
+from models.db_models import (
+    BookedListingHistory,
+    City,
+    ListingDeletionNotice,
+    Property,
+    PropertyView,
+    Profile,
+    SavedProperty,
+)
 from schemas.property_schema import (
+    BookingStatusResponse,
     OwnerPropertyResponse,
     PropertyCreate,
     PropertyDetailResponse,
@@ -25,7 +35,10 @@ from schemas.property_schema import (
     PropertyUpdate,
     OwnerPropertyDetailResponse,
 )
-from schemas.moderation_schema import OwnerListingDeletionNoticeResponse
+from schemas.moderation_schema import (
+    BookedListingHistoryResponse,
+    OwnerListingDeletionNoticeResponse,
+)
 from services.storage_service import (process_and_upload_image, delete_images_from_storage)
 from rate_limiter import rate_limit_contact_reveal, rate_limit_image_upload
 
@@ -36,6 +49,23 @@ from security import SECRET_KEY
 router = APIRouter()
 LISTINGS_PER_DAY_LIMIT = 3
 LISTING_RATE_WINDOW = timedelta(hours=24)
+BOOKED_LISTING_RETENTION = timedelta(days=7)
+
+
+def _booked_history_record(
+    property_record: Property,
+    removed_at: datetime,
+) -> BookedListingHistory | None:
+    if property_record.booked_at is None:
+        return None
+    return BookedListingHistory(
+        owner_id=property_record.owner_id,
+        owner_name=property_record.booked_owner_name or "Name unavailable",
+        status="booked",
+        listed_at=property_record.created_at,
+        booked_at=property_record.booked_at,
+        removed_at=removed_at,
+    )
 
 
 def _listing_quota(db: Session, owner_id) -> dict:
@@ -109,6 +139,8 @@ def _property_rows(
             row["moderation_reason"] = property_record.moderation_reason
             row["moderated_at"] = property_record.moderated_at
             row["contact_sharing_consent"] = property_record.contact_sharing_consent
+            row["booked_at"] = property_record.booked_at
+            row["booked_cleanup_at"] = property_record.booked_cleanup_at
         rows.append(row)
     return rows
 
@@ -119,6 +151,7 @@ def get_cities(db: Session = Depends(get_db)):
 
 
 @router.get("/", response_model=PropertyPageResponse)
+@router.get("", response_model=PropertyPageResponse)
 def get_all_properties(
     city: str = Query("Cooch Behar", min_length=2, max_length=100),
     sort: Literal["newest", "oldest", "price_asc"] = Query("newest"),
@@ -205,6 +238,23 @@ def get_my_listing_deletion_notices(
         db.query(ListingDeletionNotice)
         .filter(ListingDeletionNotice.owner_id == current_user.id)
         .order_by(ListingDeletionNotice.deleted_at.desc())
+        .limit(100)
+        .all()
+    )
+
+
+@router.get(
+    "/booked-history",
+    response_model=List[BookedListingHistoryResponse],
+)
+def get_my_booked_listing_history(
+    db: Session = Depends(get_db),
+    current_user: Profile = Depends(get_current_user),
+):
+    return (
+        db.query(BookedListingHistory)
+        .filter(BookedListingHistory.owner_id == current_user.id)
+        .order_by(BookedListingHistory.removed_at.desc())
         .limit(100)
         .all()
     )
@@ -304,7 +354,141 @@ def get_property_for_management(
         "contact_sharing_consent": property_record.contact_sharing_consent,
         "moderation_reason": property_record.moderation_reason,
         "moderated_at": property_record.moderated_at,
+        "booked_at": property_record.booked_at,
+        "booked_cleanup_at": property_record.booked_cleanup_at,
     }
+
+
+@router.post(
+    "/{property_id}/booked",
+    response_model=BookingStatusResponse,
+)
+def mark_property_booked(
+    property_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Profile = Depends(get_current_user),
+):
+    property_record = (
+        db.query(Property)
+        .filter(Property.id == property_id)
+        .with_for_update()
+        .first()
+    )
+    if property_record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Property not found.")
+    if property_record.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to manage this property.")
+    if property_record.status != "active":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a public listing can be marked as booked.",
+        )
+
+    now = datetime.now(timezone.utc)
+    property_record.status = "booked"
+    property_record.booked_owner_name = current_user.fullname or "Name not set"
+    property_record.booked_at = now
+    property_record.booked_cleanup_at = now + BOOKED_LISTING_RETENTION
+    db.commit()
+    db.refresh(property_record)
+    return property_record
+
+
+@router.delete(
+    "/{property_id}/booked",
+    response_model=BookingStatusResponse,
+)
+def reopen_booked_property(
+    property_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: Profile = Depends(get_current_user),
+):
+    property_record = (
+        db.query(Property)
+        .filter(Property.id == property_id)
+        .with_for_update()
+        .first()
+    )
+    if property_record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Property not found.")
+    if property_record.owner_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to manage this property.")
+    if property_record.status != "booked" or property_record.booked_cleanup_at is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This listing is not waiting for booked-listing cleanup.",
+        )
+
+    cleanup_at = property_record.booked_cleanup_at
+    if cleanup_at.tzinfo is None:
+        cleanup_at = cleanup_at.replace(tzinfo=timezone.utc)
+    if cleanup_at <= datetime.now(timezone.utc):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="The cleanup deadline has passed. This listing can no longer be reopened.",
+        )
+
+    property_record.status = "active"
+    property_record.booked_owner_name = None
+    property_record.booked_at = None
+    property_record.booked_cleanup_at = None
+    db.commit()
+    db.refresh(property_record)
+    return property_record
+
+
+@router.post("/cleanup-booked")
+async def cleanup_booked_listings(
+    x_booked_cleanup_token: str | None = Header(default=None, alias="X-Booked-Cleanup-Token"),
+    db: Session = Depends(get_db),
+):
+    configured_token = settings.BOOKED_LISTING_CLEANUP_TOKEN
+    if not configured_token:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Booked-listing cleanup is not configured.",
+        )
+    if not x_booked_cleanup_token or not hmac.compare_digest(x_booked_cleanup_token, configured_token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid cleanup token.",
+        )
+
+    now = datetime.now(timezone.utc)
+    deleted_count = 0
+    while True:
+        property_record = (
+            db.query(Property)
+            .filter(
+                Property.status.in_(("booked", "removed")),
+                Property.booked_cleanup_at.isnot(None),
+                Property.booked_cleanup_at <= now,
+            )
+            .order_by(Property.booked_cleanup_at)
+            .with_for_update(skip_locked=True)
+            .first()
+        )
+        if property_record is None:
+            break
+        if property_record.status == "booked" and property_record.booked_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A booked listing is missing its booking timestamp; cleanup was stopped.",
+            )
+
+        history_record = _booked_history_record(property_record, now)
+        if history_record is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="A due listing is missing its booking timestamp; cleanup was stopped.",
+            )
+        await delete_images_from_storage(property_record.image_urls or [])
+        db.add(history_record)
+        db.delete(property_record)
+        db.commit()
+        deleted_count += 1
+
+    return {"deleted": deleted_count}
 
 
 @router.post("/upload-images")
@@ -397,6 +581,11 @@ def update_property(
         raise HTTPException(status_code=404, detail="Property not found.")
     if property_record.owner_id != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Not authorized to edit this property.")
+    if property_record.status == "booked":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Reopen this booked listing before editing it.",
+        )
 
     changes = property_data.model_dump(exclude_unset=True)
     if not changes:
@@ -445,7 +634,12 @@ async def delete_property(
     db: Session = Depends(get_db),
     current_user: Profile = Depends(get_current_user)
 ):
-    property_record = db.query(Property).filter(Property.id == property_id).first()
+    property_record = (
+        db.query(Property)
+        .filter(Property.id == property_id)
+        .with_for_update()
+        .first()
+    )
     
     if not property_record:
         raise HTTPException(status_code=404, detail="Property not found")
@@ -460,7 +654,10 @@ async def delete_property(
 
     if property_record.image_urls:
         await delete_images_from_storage(property_record.image_urls)
-        
+
+    history_record = _booked_history_record(property_record, datetime.now(timezone.utc))
+    if history_record is not None:
+        db.add(history_record)
     db.delete(property_record)
     db.commit()
     return None

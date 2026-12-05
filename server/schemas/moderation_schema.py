@@ -54,6 +54,26 @@ class AdminPropertyDeletion(BaseModel):
     reason: str = Field(min_length=10, max_length=1000)
 
 
+class AdminCityCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    name: str = Field(min_length=2, max_length=100)
+    state: str = Field(min_length=2, max_length=100)
+    center_latitude: float = Field(ge=-90, le=90)
+    center_longitude: float = Field(ge=-180, le=180)
+
+
+class AdminCityResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    state: str | None
+    is_active: bool
+    center_latitude: float | None
+    center_longitude: float | None
+
+
 class ListingReportResponse(BaseModel):
     id: UUID
     property_id: UUID
@@ -123,6 +143,17 @@ class ListingDeletionNoticeResponse(BaseModel):
     reason: str
     deleted_at: datetime
     moderation_history: list[ListingModerationActionResponse]
+
+
+class BookedListingHistoryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    owner_name: str
+    status: Literal["booked"]
+    listed_at: datetime
+    booked_at: datetime
+    removed_at: datetime
 
 
 class OwnerListingDeletionNoticeResponse(BaseModel):
