@@ -621,7 +621,7 @@ export default function CreatePropertyPage() {
               <CardHeader className="px-0 pt-0">
                 <CardTitle>Upload Room Photos (Up to 3)</CardTitle>
                 <CardDescription>
-                  Don&apos;t upload files greater than 9 MB.
+                  JPEG, PNG, WebP, and iPhone HEIC/HEIF photos are supported. Each photo must be under 9 MB.
                 </CardDescription>
               </CardHeader>
 
@@ -631,7 +631,7 @@ export default function CreatePropertyPage() {
                 <input
                   type="file"
                   multiple
-                  accept="image/png, image/jpeg, image/webp"
+                  accept="image/png, image/jpeg, image/webp, image/heic, image/heif, .heic, .heif"
                   onChange={handleFileSelect}
                   disabled={selectedFiles.length >= 3 || isUploading}
                   className="mx-auto block text-sm text-stone-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-emerald-50 file:text-emerald-800 hover:file:bg-emerald-100 cursor-pointer"

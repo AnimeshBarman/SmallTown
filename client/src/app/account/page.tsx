@@ -40,6 +40,17 @@ type Listing = {
   status: string;
   moderation_reason?: string | null;
   moderated_at?: string | null;
+  booked_at?: string | null;
+  booked_cleanup_at?: string | null;
+};
+
+type BookedListingHistory = {
+  id: string;
+  owner_name: string;
+  status: "booked";
+  listed_at: string;
+  booked_at: string;
+  removed_at: string;
 };
 
 type ListingDeletionNotice = {
@@ -82,6 +93,12 @@ export default function AccountPage() {
     queryKey: ["properties", "deletion-notices"],
     enabled: signedIn,
     queryFn: async () => (await api.get<ListingDeletionNotice[]>("/properties/deletion-notices")).data,
+    staleTime: 30 * 1000,
+  });
+  const bookedHistoryQuery = useQuery<BookedListingHistory[]>({
+    queryKey: ["properties", "booked-history"],
+    enabled: signedIn,
+    queryFn: async () => (await api.get<BookedListingHistory[]>("/properties/booked-history")).data,
     staleTime: 30 * 1000,
   });
   const savedQuery = useQuery<Listing[]>({
@@ -128,9 +145,33 @@ export default function AccountPage() {
         queryClient.invalidateQueries({ queryKey: ["properties", "mine"] }),
         queryClient.invalidateQueries({ queryKey: ["properties"] }),
         queryClient.invalidateQueries({ queryKey: ["properties", "saved"] }),
+        queryClient.invalidateQueries({ queryKey: ["properties", "booked-history"] }),
       ]);
     },
     onError: (error: unknown) => setErrorMessage(messageFromError(error)),
+  });
+
+  const bookingMutation = useMutation({
+    mutationFn: async (booking: { id: string; booked: boolean }) =>
+      booking.booked
+        ? api.post(`/properties/${booking.id}/booked`)
+        : api.delete(`/properties/${booking.id}/booked`),
+    onSuccess: async (_response, booking) => {
+      setErrorMessage("");
+      setNotice(
+        booking.booked
+          ? "The listing is now hidden as booked. It will be removed after seven days unless you reopen it."
+          : "The listing is public again.",
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["properties", "mine"] }),
+        queryClient.invalidateQueries({ queryKey: ["properties"] }),
+      ]);
+    },
+    onError: (error: unknown) => {
+      setErrorMessage(messageFromError(error));
+      setNotice("");
+    },
   });
 
   const logoutMutation = useMutation({
@@ -334,7 +375,7 @@ export default function AccountPage() {
               </div>
               <Button type="button" onClick={() => router.push("/properties/new")} variant="outline" className="h-10 rounded-full border-emerald-700 text-emerald-800 hover:bg-emerald-50">+ Add listing</Button>
             </CardHeader>
-            {listingsQuery.data?.some((listing) => listing.status !== "active") && (
+            {listingsQuery.data?.some((listing) => listing.status === "removed") && (
               <div role="status" className="mb-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-950 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100">
                 One or more of your listings are restricted and hidden from public search. The reason is shown on each affected listing below.
               </div>
@@ -366,14 +407,23 @@ export default function AccountPage() {
                         <h3 className="truncate font-semibold">{listing.title}</h3>
                         {listing.status !== "active" && (
                           <span className="rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-                            Not public
+                            {listing.status === "booked" ? "Booked" : "Restricted"}
                           </span>
                         )}
                       </div>
                       <p className="mt-1 flex items-center gap-1 truncate text-sm text-stone-500"><MapPin size={13} />{listing.area || listing.city || "Cooch Behar"}</p>
                       <p className="mt-1 flex items-center gap-1 text-xs font-medium text-stone-500"><Eye size={14} />{listing.view_count} views</p>
                       <p className="mt-1 text-xs text-stone-500">Posted {formatPostedAgo(listing.created_at)}</p>
-                      {listing.status !== "active" && (
+                      {listing.status === "booked" && (
+                        <p className="mt-2 text-xs text-amber-800 dark:text-amber-300">
+                          Hidden from search. Reopen it before{" "}
+                          {listing.booked_cleanup_at
+                            ? new Date(listing.booked_cleanup_at).toLocaleString()
+                            : "the seven-day cleanup deadline"}{" "}
+                          to keep the listing and its photos.
+                        </p>
+                      )}
+                      {listing.status === "removed" && (
                         <p className="mt-2 text-xs text-amber-800 dark:text-amber-300">
                           <strong>This listing is not public.</strong>{" "}
                           {listing.moderation_reason || "It was restricted by an administrator."}
@@ -385,15 +435,47 @@ export default function AccountPage() {
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-2">
                       <span className="font-semibold text-emerald-800">₹{Number(listing.price).toLocaleString("en-IN")}</span>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => router.push(`/properties/${listing.id}/edit`)}
-                        className="h-8 rounded-full px-3 text-xs"
-                      >
-                        <Pencil size={14} /> Edit
-                      </Button>
+                      {listing.status !== "booked" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => router.push(`/properties/${listing.id}/edit`)}
+                          className="h-8 rounded-full px-3 text-xs"
+                        >
+                          <Pencil size={14} /> Edit
+                        </Button>
+                      )}
+                      {listing.status === "active" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={bookingMutation.isPending}
+                          onClick={() => {
+                            if (window.confirm(`Mark “${listing.title}” as booked? It will disappear from search immediately and be deleted with its photos after seven days.`)) {
+                              bookingMutation.mutate({ id: listing.id, booked: true });
+                            }
+                          }}
+                          className="h-8 rounded-full border-amber-300 px-3 text-xs text-amber-900 hover:bg-amber-50"
+                        >
+                          {bookingMutation.isPending && bookingMutation.variables?.id === listing.id && <Loader2 size={14} className="animate-spin" />}
+                          Mark booked
+                        </Button>
+                      )}
+                      {listing.status === "booked" && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={bookingMutation.isPending}
+                          onClick={() => bookingMutation.mutate({ id: listing.id, booked: false })}
+                          className="h-8 rounded-full border-emerald-300 px-3 text-xs text-emerald-900 hover:bg-emerald-50"
+                        >
+                          {bookingMutation.isPending && bookingMutation.variables?.id === listing.id && <Loader2 size={14} className="animate-spin" />}
+                          Reopen listing
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         variant="ghost"
@@ -419,6 +501,30 @@ export default function AccountPage() {
                 <Link href="/properties/new" className="mt-2 inline-block text-sm font-semibold text-emerald-800 underline">Create your first listing</Link>
               </div>
             )}
+            <section aria-labelledby="booked-history-heading" className="mt-6 border-t border-stone-200 pt-5">
+              <h3 id="booked-history-heading" className="font-semibold">Booked listing history</h3>
+              {bookedHistoryQuery.isLoading ? (
+                <p role="status" className="mt-3 text-sm text-stone-500">Loading booked history…</p>
+              ) : bookedHistoryQuery.isError ? (
+                <p role="alert" className="mt-3 text-sm text-red-700">
+                  Couldn&apos;t load booked history.{" "}
+                  <button type="button" className="font-semibold underline" onClick={() => void bookedHistoryQuery.refetch()}>Try again</button>
+                </p>
+              ) : bookedHistoryQuery.data?.length ? (
+                <ul className="mt-3 space-y-2">
+                  {bookedHistoryQuery.data.map((record) => (
+                    <li key={record.id} className="rounded-xl bg-stone-50 p-3 text-sm">
+                      <p className="font-medium">{record.owner_name} · Booked</p>
+                      <p className="mt-1 text-xs text-stone-600">
+                        Listed {new Date(record.listed_at).toLocaleDateString()} · Booked {new Date(record.booked_at).toLocaleDateString()} · Removed {new Date(record.removed_at).toLocaleDateString()}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-sm text-stone-500">No booked listings have been removed yet.</p>
+              )}
+            </section>
           </Card>
         </div>
 

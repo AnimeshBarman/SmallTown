@@ -1,0 +1,38 @@
+name: Booked listing cleanup
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    if: ${{ vars.API_BASE_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Remove expired booked listings
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          BOOKED_LISTING_CLEANUP_TOKEN: ${{ secrets.BOOKED_LISTING_CLEANUP_TOKEN }}
+        run: |
+          if [ -z "$BOOKED_LISTING_CLEANUP_TOKEN" ]; then
+            echo "::error::Set the BOOKED_LISTING_CLEANUP_TOKEN repository secret."
+            exit 1
+          fi
+          case "$API_BASE_URL" in
+            https://*) ;;
+            *)
+              echo "::error::API_BASE_URL must be the public HTTPS frontend origin."
+              exit 1
+              ;;
+          esac
+          API_BASE_URL="${API_BASE_URL%/}"
+          curl --fail-with-body --silent --show-error \
+            --retry 3 --retry-all-errors --retry-delay 10 --max-time 300 \
+            --request POST "$API_BASE_URL/api/v1/properties/cleanup-booked" \
+            --header "Origin: $API_BASE_URL" \
+            --header "X-Booked-Cleanup-Token: $BOOKED_LISTING_CLEANUP_TOKEN"

@@ -49,7 +49,7 @@ const contentSecurityPolicy = [
 ].join("; ");
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["192.168.1.8"],
+  allowedDevOrigins: ["192.168.1.8", "192.168.1.32"],
   cacheComponents: true,
   partialPrefetching: true,
   async rewrites() {

@@ -57,7 +57,7 @@ jobs:
           with engine.begin() as connection:
               connection.execute(text("DELETE FROM alembic_version"))
           PY
-          alembic upgrade head
+          alembic upgrade 20261106_01
 
   frontend:
     name: Frontend lint and build

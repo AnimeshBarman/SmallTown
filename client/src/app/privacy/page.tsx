@@ -4,6 +4,7 @@ import InfoPage from "@/components/InfoPage";
 export const metadata: Metadata = {
   title: "Privacy policy",
   description: "Review draft describing information used by SmallTown.",
+  robots: { index: false, follow: true },
 };
 
 export default function PrivacyPage() {

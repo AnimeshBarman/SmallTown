@@ -4,6 +4,7 @@ import InfoPage from "@/components/InfoPage";
 export const metadata: Metadata = {
   title: "About SmallTown",
   description: "Learn about SmallTown, a local property-listing service for Cooch Behar.",
+  alternates: { canonical: "/about" },
 };
 
 export default function AboutPage() {

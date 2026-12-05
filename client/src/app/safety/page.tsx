@@ -6,6 +6,7 @@ import InfoPage from "@/components/InfoPage";
 export const metadata: Metadata = {
   title: "Rental safety tips",
   description: "Practical tips for viewing a rental property and paying safely.",
+  alternates: { canonical: "/safety" },
 };
 
 const checks = [

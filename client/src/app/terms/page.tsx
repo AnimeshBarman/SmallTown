@@ -4,6 +4,7 @@ import InfoPage from "@/components/InfoPage";
 export const metadata: Metadata = {
   title: "Terms of service",
   description: "Draft terms for using SmallTown's property-listing service.",
+  robots: { index: false, follow: true },
 };
 
 export default function TermsPage() {

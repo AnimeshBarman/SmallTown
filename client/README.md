@@ -83,6 +83,27 @@ browser use relative `/api/v1` URLs. `NEXT_PUBLIC_API_URL` is used as a server-s
 proxy fallback; do not point production browser requests directly at a separate
 API site.
 
+## Search engine basics
+
+The app generates `/robots.txt` and `/sitemap.xml` from the App Router. The
+sitemap contains only public pages that currently have stable URLs; it does not
+include account/admin routes, draft legal pages, or property-detail URLs because
+listings currently open in an Explore modal. Draft privacy and terms pages are
+marked `noindex` until their content is finalized. Robots rules guide compliant
+crawlers; they do not protect private data or replace API authorization.
+
+Set the frontend server/build environment variable `SITE_URL` to the public
+frontend origin before a production build, for example `https://your-domain.com`
+(no path). Development defaults to `http://localhost:3000`. Production builds
+fail clearly if `SITE_URL` is missing or invalid so the sitemap cannot silently
+point to localhost. For a local production build, set `SITE_URL=http://localhost:3000`.
+
+After deploying the public site, add it to Google Search Console and submit
+`https://your-domain.com/sitemap.xml`. If you verify ownership using the HTML
+meta-tag method, set `GOOGLE_SITE_VERIFICATION` to the verification token; DNS
+verification does not need this variable. Search Console is optional for the
+site to be crawlable, but it helps monitor indexing and search performance.
+
 Next.js sends a restrictive `Content-Security-Policy-Report-Only` header and accepts
 sanitized reports at `/api/csp-report`. Review reports in the frontend server logs
 while exercising listing pages, maps, and Google sign-in before enforcing CSP.

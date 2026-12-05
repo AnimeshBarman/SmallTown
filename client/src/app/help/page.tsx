@@ -6,6 +6,7 @@ import InfoPage from "@/components/InfoPage";
 export const metadata: Metadata = {
   title: "Help & contact",
   description: "Get help with SmallTown accounts, listings and suspicious content.",
+  alternates: { canonical: "/help" },
 };
 
 export default function HelpPage() {

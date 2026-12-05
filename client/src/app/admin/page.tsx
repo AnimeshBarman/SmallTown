@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import { useState, useSyncExternalStore } from "react";
 import { isAxiosError } from "axios";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,11 +13,21 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 
+const PropertyMap = dynamic(() => import("@/components/PropertyMap"), { ssr: false });
 const PAGE_SIZE = 24;
+const DEFAULT_CITY_CENTER: [number, number] = [26.323, 89.451];
 
 type ListingType = "room" | "pg" | "flat";
-type ListingStatus = "active" | "removed" | "all";
+type ListingStatus = "active" | "booked" | "removed" | "all";
 type Profile = { role: string };
+type AdminCity = {
+  id: string;
+  name: string;
+  state: string | null;
+  is_active: boolean;
+  center_latitude: number | null;
+  center_longitude: number | null;
+};
 type ModerationAction = {
   status: "active" | "removed";
   reason: string | null;
@@ -55,6 +66,14 @@ type ListingDeletionNotice = {
   deleted_at: string;
   moderation_history: ModerationAction[];
 };
+type BookedListingHistory = {
+  id: string;
+  owner_name: string;
+  status: "booked";
+  listed_at: string;
+  booked_at: string;
+  removed_at: string;
+};
 type AdminFeedback = {
   id: string;
   category: "bug" | "idea" | "general";
@@ -85,6 +104,11 @@ export default function AdminPage() {
   const [deletionReason, setDeletionReason] = useState("");
   const [deletionConfirmation, setDeletionConfirmation] = useState("");
   const [showDeletionHistory, setShowDeletionHistory] = useState(false);
+  const [showBookedHistory, setShowBookedHistory] = useState(false);
+  const [showCityManagement, setShowCityManagement] = useState(false);
+  const [cityName, setCityName] = useState("");
+  const [cityState, setCityState] = useState("");
+  const [cityCenter, setCityCenter] = useState<[number, number] | null>(null);
   const [historyListingId, setHistoryListingId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState("");
 
@@ -97,6 +121,12 @@ export default function AdminPage() {
     queryKey: ["admin", "cities"],
     enabled: signedIn && profileQuery.data?.role === "admin",
     queryFn: async () => (await api.get<string[]>("/moderation/cities")).data,
+    staleTime: 5 * 60 * 1000,
+  });
+  const cityRegistryQuery = useQuery<AdminCity[]>({
+    queryKey: ["cities"],
+    enabled: showCityManagement && signedIn && profileQuery.data?.role === "admin",
+    queryFn: async () => (await api.get<AdminCity[]>("/properties/cities")).data,
     staleTime: 5 * 60 * 1000,
   });
   const listingsQuery = useQuery<AdminListingPage>({
@@ -127,6 +157,11 @@ export default function AdminPage() {
     queryKey: ["admin", "deletions"],
     enabled: showDeletionHistory && signedIn && profileQuery.data?.role === "admin",
     queryFn: async () => (await api.get<ListingDeletionNotice[]>("/moderation/deletions")).data,
+  });
+  const bookedHistoryQuery = useQuery<BookedListingHistory[]>({
+    queryKey: ["admin", "booked-history"],
+    enabled: showBookedHistory && signedIn && profileQuery.data?.role === "admin",
+    queryFn: async () => (await api.get<BookedListingHistory[]>("/moderation/booked-history")).data,
   });
   const feedbackQuery = useQuery<AdminFeedback[]>({
     queryKey: ["admin", "feedback"],
@@ -176,7 +211,27 @@ export default function AdminPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["admin", "properties"] }),
         queryClient.invalidateQueries({ queryKey: ["admin", "deletions"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin", "booked-history"] }),
         queryClient.invalidateQueries({ queryKey: ["properties"] }),
+      ]);
+    },
+  });
+  const cityMutation = useMutation({
+    mutationFn: async (city: {
+      name: string;
+      state: string;
+      center_latitude: number;
+      center_longitude: number;
+    }) => api.post<AdminCity>("/moderation/cities", city),
+    onMutate: () => setSuccessMessage(""),
+    onSuccess: async () => {
+      setCityName("");
+      setCityState("");
+      setCityCenter(null);
+      setSuccessMessage("City added and made available to users.");
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["cities"] }),
+        queryClient.invalidateQueries({ queryKey: ["admin", "cities"] }),
       ]);
     },
   });
@@ -258,8 +313,137 @@ export default function AdminPage() {
             >
               {showDeletionHistory ? "Hide deletion history" : "Deletion history"}
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10 rounded-full"
+              aria-expanded={showBookedHistory}
+              onClick={() => setShowBookedHistory((open) => !open)}
+            >
+              {showBookedHistory ? "Hide booked history" : "Booked history"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-10 rounded-full"
+              aria-expanded={showCityManagement}
+              aria-controls="city-management"
+              onClick={() => setShowCityManagement((open) => !open)}
+            >
+              {showCityManagement ? "Hide city manager" : "Manage cities"}
+            </Button>
           </div>
         </header>
+
+        {showCityManagement && (
+          <Card
+            id="city-management"
+            className="mt-7 rounded-3xl border-stone-200 bg-white p-5 shadow-sm dark:border-stone-700 dark:bg-stone-950 sm:p-6"
+          >
+            <div className="grid gap-8 lg:grid-cols-[minmax(0,1.5fr)_minmax(16rem,1fr)]">
+              <div>
+                <h2 className="text-xl font-semibold">Add a city</h2>
+                <p className="mt-1 text-sm text-stone-600 dark:text-stone-300">
+                  New cities become active immediately. Click the map to set the city center.
+                </p>
+                <form
+                  className="mt-5 space-y-4"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!cityCenter) return;
+                    cityMutation.mutate({
+                      name: cityName.trim(),
+                      state: cityState.trim(),
+                      center_latitude: cityCenter[0],
+                      center_longitude: cityCenter[1],
+                    });
+                  }}
+                >
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <label className="space-y-1 text-sm font-medium">
+                      City name
+                      <Input
+                        value={cityName}
+                        onChange={(event) => setCityName(event.target.value)}
+                        minLength={2}
+                        maxLength={100}
+                        required
+                        className="h-10"
+                      />
+                    </label>
+                    <label className="space-y-1 text-sm font-medium">
+                      State
+                      <Input
+                        value={cityState}
+                        onChange={(event) => setCityState(event.target.value)}
+                        minLength={2}
+                        maxLength={100}
+                        required
+                        className="h-10"
+                      />
+                    </label>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-sm font-medium">City center</p>
+                    <PropertyMap
+                      properties={[]}
+                      center={cityCenter ?? DEFAULT_CITY_CENTER}
+                      selectable
+                      selectedLocation={cityCenter}
+                      onLocationSelect={setCityCenter}
+                      className="h-64"
+                    />
+                    <p className="mt-2 text-sm text-stone-600 dark:text-stone-300" aria-live="polite">
+                      {cityCenter
+                        ? `Selected: ${cityCenter[0].toFixed(5)}, ${cityCenter[1].toFixed(5)}`
+                        : "Click the map to place the city-center pin."}
+                    </p>
+                  </div>
+                  {cityMutation.isError && (
+                    <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
+                      Couldn&apos;t add the city: {getErrorMessage(cityMutation.error)}
+                    </p>
+                  )}
+                  <Button
+                    type="submit"
+                    disabled={cityMutation.isPending || cityCenter === null}
+                    className="rounded-xl bg-emerald-700 text-white hover:bg-emerald-800"
+                  >
+                    {cityMutation.isPending ? "Adding city..." : "Add city"}
+                  </Button>
+                </form>
+              </div>
+              <aside>
+                <h3 className="text-lg font-semibold">Active cities</h3>
+                {cityRegistryQuery.isLoading && (
+                  <p className="mt-3 text-sm text-stone-600 dark:text-stone-300">Loading cities...</p>
+                )}
+                {cityRegistryQuery.isError && (
+                  <p role="alert" className="mt-3 text-sm text-red-700">
+                    Couldn&apos;t load the city list: {getErrorMessage(cityRegistryQuery.error)}
+                  </p>
+                )}
+                {cityRegistryQuery.data && (
+                  cityRegistryQuery.data.length > 0 ? (
+                    <ul className="mt-3 space-y-2">
+                      {cityRegistryQuery.data.map((activeCity) => (
+                        <li
+                          key={activeCity.id}
+                          className="rounded-xl border border-stone-200 px-3 py-2 text-sm dark:border-stone-700"
+                        >
+                          <span className="font-medium">{activeCity.name}</span>
+                          {activeCity.state && <span className="text-stone-600 dark:text-stone-300">, {activeCity.state}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-3 text-sm text-stone-600 dark:text-stone-300">No active cities found.</p>
+                  )
+                )}
+              </aside>
+            </div>
+          </Card>
+        )}
 
         <Card className="mt-7 rounded-3xl border-stone-200 bg-white p-4 shadow-sm dark:border-stone-700 dark:bg-stone-950 sm:p-5">
           <form
@@ -317,7 +501,7 @@ export default function AdminPage() {
               value={statusFilter}
               onChange={(event) => {
                 const value = event.target.value;
-                if (value === "all" || value === "active" || value === "removed") {
+                if (value === "all" || value === "active" || value === "booked" || value === "removed") {
                   setStatusFilter(value);
                   setOffset(0);
                 }
@@ -326,6 +510,7 @@ export default function AdminPage() {
             >
               <option value="all">All statuses</option>
               <option value="active">Public</option>
+              <option value="booked">Booked</option>
               <option value="removed">Restricted</option>
             </select>
             <Button type="submit" className="h-10 rounded-xl bg-emerald-700 text-white hover:bg-emerald-800">
@@ -435,6 +620,33 @@ export default function AdminPage() {
           </section>
         )}
 
+        {showBookedHistory && (
+          <section aria-label="Booked listing history" className="mt-5 rounded-2xl border border-stone-200 bg-white p-4 dark:border-stone-700 dark:bg-stone-950">
+            <h2 className="font-semibold">Booked listing history</h2>
+            {bookedHistoryQuery.isLoading ? (
+              <p role="status" className="mt-3 text-sm text-stone-500">Loading booked history…</p>
+            ) : bookedHistoryQuery.isError ? (
+              <p role="alert" className="mt-3 text-sm text-red-700">
+                Couldn&apos;t load booked history: {getErrorMessage(bookedHistoryQuery.error)}{" "}
+                <button type="button" className="font-semibold underline" onClick={() => void bookedHistoryQuery.refetch()}>Retry</button>
+              </p>
+            ) : bookedHistoryQuery.data?.length ? (
+              <ul className="mt-3 divide-y divide-stone-200 dark:divide-stone-800">
+                {bookedHistoryQuery.data.map((record) => (
+                  <li key={record.id} className="py-3 first:pt-0 last:pb-0">
+                    <p className="text-sm font-semibold">{record.owner_name} · Booked</p>
+                    <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">
+                      Listed {new Date(record.listed_at).toLocaleString()} · Booked {new Date(record.booked_at).toLocaleString()} · Removed {new Date(record.removed_at).toLocaleString()}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-2 text-sm text-stone-500">No booked listings have been removed yet.</p>
+            )}
+          </section>
+        )}
+
         <div className="mt-6 flex items-center justify-between gap-4">
           <p className="text-sm text-stone-600 dark:text-stone-300">
             {listingsQuery.data?.total ?? 0} listing{listingsQuery.data?.total === 1 ? "" : "s"}
@@ -477,7 +689,7 @@ export default function AdminPage() {
                           ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200"
                           : "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200"
                       }`}>
-                        {listing.status === "active" ? "Public" : "Restricted"}
+                        {listing.status === "active" ? "Public" : listing.status === "booked" ? "Booked" : "Restricted"}
                       </span>
                     </div>
                     <p className="mt-1 text-sm font-semibold text-emerald-800 dark:text-emerald-300">₹{Number(listing.price).toLocaleString("en-IN")}<span className="font-normal"> / month</span></p>
